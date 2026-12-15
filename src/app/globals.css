@@ -1,0 +1,40 @@
+@import "tailwindcss";
+
+:root {
+  --emerald-primary: #03AC0E;
+  --emerald-hover: #028E0B;
+  --emerald-light: #EBFFEF;
+  --surface-white: #FFFFFF;
+  --surface-muted: #F0F3F7;
+  --text-primary: #212121;
+  --text-secondary: #6D7588;
+}
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    background-color: #F0F3F7;
+    color: #212121;
+  }
+
+  body {
+    background-color: #F0F3F7;
+    color: #212121;
+    font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    overflow-x: hidden;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle horizontal scrollbar hiding for Flash Sale & Category strips */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
