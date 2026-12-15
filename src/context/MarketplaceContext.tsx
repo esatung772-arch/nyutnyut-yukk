@@ -13,6 +13,7 @@ import {
   INITIAL_NOTIFICATIONS,
   SEED_ORDERS,
   SEED_PRODUCTS,
+  STORES,
 } from "@/data/seed";
 import {
   AppNotification,
@@ -21,6 +22,7 @@ import {
   Order,
   OrderStatus,
   Product,
+  ProductReview,
   ProductVariant,
   UserAddress,
   UserProfile,
@@ -57,7 +59,6 @@ interface MarketplaceContextValue {
   setSearchQuery: (q: string) => void;
   setSelectedCategory: (c: CategoryName | "Semua") => void;
   refreshData: () => Promise<void>;
-  // Cart operations
   addToCart: (
     product: Product,
     variant: ProductVariant,
@@ -73,25 +74,22 @@ interface MarketplaceContextValue {
   removeCartItem: (cartItemId: string) => void;
   removeCheckedCartItems: () => void;
   cartCount: number;
-  // Address operations
   selectPrimaryAddress: (addressId: string) => void;
   addAddress: (address: Omit<UserAddress, "id">) => void;
-  // Order operations
   createOrders: (newOrders: Order[]) => Promise<boolean>;
   updateOrderStatus: (orderId: string, status: OrderStatus) => Promise<boolean>;
-  // Product / Seller operations
   addSellerProduct: (payload: NewProductPayload) => Promise<Product | null>;
   deleteSellerProduct: (productId: string) => Promise<boolean>;
   addProductReview: (
     productId: string,
     review: { rating: number; comment: string; variantName: string }
   ) => Promise<boolean>;
-  // Notifications & Auth
   markAllNotificationsRead: () => void;
-  pushNotification: (notif: Omit<AppNotification, "id" | "timestamp" | "read">) => void;
+  pushNotification: (
+    notif: Omit<AppNotification, "id" | "timestamp" | "read">
+  ) => void;
   loginUser: (name: string, email: string, phone: string) => void;
   logoutUser: () => void;
-  // Toast
   showToast: (text: string, type?: "success" | "info" | "error") => void;
 }
 
@@ -104,6 +102,8 @@ const STORAGE_KEYS = {
   ADDRESSES: "nyutnyut_yukk_addresses_v1",
   NOTIFS: "nyutnyut_yukk_notifs_v1",
   USER: "nyutnyut_yukk_user_v1",
+  CUSTOM_PRODUCTS: "nyutnyut_yukk_custom_products_v1",
+  ORDERS: "nyutnyut_yukk_orders_v1",
 };
 
 const DEFAULT_USER: UserProfile = {
@@ -114,6 +114,83 @@ const DEFAULT_USER: UserProfile = {
   avatarInitials: "RP",
   isLoggedIn: true,
 };
+
+function formatNowWIB(): string {
+  const now = new Date();
+  const formatted = new Intl.DateTimeFormat("id-ID", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(now);
+  return `${formatted} WIB`;
+}
+
+function applyLocalOrderStatus(order: Order, nextStatus: OrderStatus): Order {
+  const nowLabel = formatNowWIB();
+  const updated: Order = {
+    ...order,
+    status: nextStatus,
+    trackingHistory: [...order.trackingHistory],
+  };
+
+  if (nextStatus === "Diproses") {
+    updated.trackingHistory.push({
+      title: "Pesanan Diterima & Diproses Penjual",
+      description: `${order.store.name} telah menerima pesanan dan sedang mengemas barang Anda`,
+      timestamp: nowLabel,
+      location: order.store.city,
+      completed: true,
+    });
+  } else if (nextStatus === "Dikirim") {
+    const courierPrefix =
+      order.shippingMethod.id === "instan"
+        ? "GSN"
+        : order.shippingMethod.id === "kargo"
+        ? "JTR"
+        : "JNE";
+    const resi =
+      order.resiNumber ||
+      `NYT-${courierPrefix}-${Math.floor(10000000 + Math.random() * 89999999)}`;
+    updated.resiNumber = resi;
+    updated.trackingHistory.push(
+      {
+        title: "Diserahkan ke Kurir",
+        description: `Paket diserahkan ke ${order.shippingMethod.courier} dengan resi ${resi}`,
+        timestamp: nowLabel,
+        location: `Hub ${order.store.city}`,
+        completed: true,
+      },
+      {
+        title: "Dalam Perjalanan ke Tujuan",
+        description: `Paket sedang menuju alamat di ${order.address.city}`,
+        timestamp: nowLabel,
+        location: `Transit ${order.address.city}`,
+        completed: true,
+      }
+    );
+  } else if (nextStatus === "Selesai") {
+    updated.trackingHistory.push({
+      title: "Pesanan Tiba & Diterima",
+      description: `Paket telah diterima oleh ${order.address.recipientName}. Transaksi selesai.`,
+      timestamp: nowLabel,
+      location: `${order.address.district}, ${order.address.city}`,
+      completed: true,
+    });
+  } else if (nextStatus === "Dibatalkan") {
+    updated.trackingHistory.push({
+      title: "Pesanan Dibatalkan",
+      description:
+        "Pesanan dibatalkan dan dana (jika ada) dikembalikan otomatis.",
+      timestamp: nowLabel,
+      location: "Sistem nyutnyut,YUKK",
+      completed: true,
+    });
+  }
+
+  return updated;
+}
 
 export function MarketplaceProvider({
   children,
@@ -175,13 +252,12 @@ export function MarketplaceProvider({
         if (Array.isArray(data.orders)) setOrders(data.orders);
       }
     } catch {
-      // Fallback to seed state silently
+      // Static hosting (GitHub Pages): keep seed + localStorage state
     } finally {
       setIsLoading(false);
     }
   }, []);
 
-  // Hydrate localStorage & fetch server DB on mount
   useEffect(() => {
     try {
       const savedCart = localStorage.getItem(STORAGE_KEYS.CART);
@@ -203,6 +279,26 @@ export function MarketplaceProvider({
       if (savedUser) {
         const parsed = JSON.parse(savedUser);
         if (parsed && typeof parsed.name === "string") setUser(parsed);
+      }
+      const savedCustomProds = localStorage.getItem(
+        STORAGE_KEYS.CUSTOM_PRODUCTS
+      );
+      if (savedCustomProds) {
+        const parsed = JSON.parse(savedCustomProds) as Product[];
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          setProducts((prev) => {
+            const existingIds = new Set(prev.map((p) => p.id));
+            const uniqueNew = parsed.filter((p) => !existingIds.has(p.id));
+            return [...uniqueNew, ...prev];
+          });
+        }
+      }
+      const savedOrders = localStorage.getItem(STORAGE_KEYS.ORDERS);
+      if (savedOrders) {
+        const parsed = JSON.parse(savedOrders) as Order[];
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          setOrders(parsed);
+        }
       }
     } catch {
       // Ignore storage errors
@@ -238,6 +334,13 @@ export function MarketplaceProvider({
       localStorage.setItem(STORAGE_KEYS.USER, JSON.stringify(user));
     } catch {}
   }, [user, hydrated]);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    try {
+      localStorage.setItem(STORAGE_KEYS.ORDERS, JSON.stringify(orders));
+    } catch {}
+  }, [orders, hydrated]);
 
   const addToCart = useCallback(
     (
@@ -276,7 +379,10 @@ export function MarketplaceProvider({
             image: product.images[0],
             price: variant.price,
             originalPrice: variant.originalPrice,
-            quantity: Math.min(Math.max(1, quantity), Math.max(1, variant.stock)),
+            quantity: Math.min(
+              Math.max(1, quantity),
+              Math.max(1, variant.stock)
+            ),
             maxStock: Math.max(1, variant.stock),
             note,
             checked: true,
@@ -286,7 +392,10 @@ export function MarketplaceProvider({
         ];
       });
       if (!onlySelectThis) {
-        showToast(`"${product.name.slice(0, 32)}..." masuk ke keranjang`, "success");
+        showToast(
+          `"${product.name.slice(0, 32)}..." masuk ke keranjang`,
+          "success"
+        );
       }
     },
     [showToast]
@@ -377,80 +486,154 @@ export function MarketplaceProvider({
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ orders: newOrders }),
         });
-        if (!res.ok) throw new Error("Gagal membuat pesanan");
-        setOrders((prev) => [...newOrders, ...prev]);
-        removeCheckedCartItems();
-        pushNotification({
-          title:
-            newOrders[0].status === "Diproses"
-              ? "Pembayaran Berhasil!"
-              : "Menunggu Pembayaran",
-          message: `${newOrders.length} pesanan (${newOrders[0].invoiceNumber}) berhasil dibuat di nyutnyut,YUKK.`,
-          type: "order",
-          link: "/orders",
-        });
-        refreshData();
-        return true;
+        if (res.ok) {
+          refreshData();
+        }
       } catch {
-        showToast("Terjadi kesalahan saat memproses pesanan", "error");
-        return false;
+        // Static GitHub Pages fallback
       }
+
+      setOrders((prev) => [...newOrders, ...prev]);
+      removeCheckedCartItems();
+      pushNotification({
+        title:
+          newOrders[0].status === "Diproses"
+            ? "Pembayaran Berhasil!"
+            : "Menunggu Pembayaran",
+        message: `${newOrders.length} pesanan (${newOrders[0].invoiceNumber}) berhasil dibuat di nyutnyut,YUKK.`,
+        type: "order",
+        link: "/orders",
+      });
+      return true;
     },
-    [pushNotification, refreshData, removeCheckedCartItems, showToast]
+    [pushNotification, refreshData, removeCheckedCartItems]
   );
 
   const updateOrderStatus = useCallback(
     async (orderId: string, status: OrderStatus): Promise<boolean> => {
+      let updatedOrder: Order | null = null;
       try {
         const res = await fetch(`/api/orders/${orderId}`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ status }),
         });
-        if (!res.ok) throw new Error("Failed");
-        const data = await res.json();
-        setOrders((prev) =>
-          prev.map((o) => (o.id === orderId ? data.order : o))
-        );
-        pushNotification({
-          title: `Status Pesanan: ${status}`,
-          message: `Pesanan ${data.order.invoiceNumber} kini berstatus ${status}.`,
-          type: "order",
-          link: "/orders",
-        });
-        showToast(`Status pesanan diubah menjadi "${status}"`, "success");
-        return true;
+        if (res.ok) {
+          const data = await res.json();
+          updatedOrder = data.order;
+        }
       } catch {
-        showToast("Gagal memperbarui status pesanan", "error");
-        return false;
+        // Static GitHub Pages fallback
       }
+
+      setOrders((prev) =>
+        prev.map((o) => {
+          if (o.id !== orderId) return o;
+          const next = updatedOrder || applyLocalOrderStatus(o, status);
+          updatedOrder = next;
+          return next;
+        })
+      );
+
+      pushNotification({
+        title: `Status Pesanan: ${status}`,
+        message: `Pesanan ${updatedOrder?.invoiceNumber || orderId} kini berstatus ${status}.`,
+        type: "order",
+        link: "/orders",
+      });
+      showToast(`Status pesanan diubah menjadi "${status}"`, "success");
+      return true;
     },
     [pushNotification, showToast]
   );
 
   const addSellerProduct = useCallback(
     async (payload: NewProductPayload): Promise<Product | null> => {
+      const validOriginal =
+        payload.originalPrice && payload.originalPrice > payload.price
+          ? payload.originalPrice
+          : undefined;
+      const discountPercent = validOriginal
+        ? Math.round(((validOriginal - payload.price) / validOriginal) * 100)
+        : undefined;
+      const id = `prod-custom-${Date.now()}`;
+
+      let created: Product = {
+        id,
+        name: payload.name,
+        slug: `${payload.name
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, "-")
+          .replace(/^-|-$/g, "")}-${id.slice(-4)}`,
+        category: payload.category,
+        price: payload.price,
+        originalPrice: validOriginal,
+        discountPercent,
+        rating: 5.0,
+        reviewCount: 0,
+        soldCount: 0,
+        stock: Math.max(1, payload.stock),
+        images: [payload.image],
+        description: payload.description,
+        weightGram: 500,
+        condition: "Baru",
+        minOrder: 1,
+        store: {
+          ...STORES.myStore,
+          city: payload.city || "Jakarta Selatan",
+        },
+        isFlashSale: Boolean(payload.isFlashSale),
+        flashSaleStockTotal: payload.isFlashSale
+          ? Math.max(payload.stock, 20)
+          : undefined,
+        flashSaleStockLeft: payload.isFlashSale
+          ? Math.min(payload.stock, 10)
+          : undefined,
+        createdAt: new Date().toISOString(),
+        variants: [
+          {
+            id: `${id}-std`,
+            name: "Standar",
+            price: payload.price,
+            originalPrice: validOriginal,
+            stock: Math.max(1, payload.stock),
+          },
+        ],
+        reviews: [],
+      };
+
       try {
         const res = await fetch("/api/products", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload),
         });
-        if (!res.ok) throw new Error("Gagal menambah produk");
-        const data = await res.json();
-        setProducts((prev) => [data.product, ...prev]);
-        pushNotification({
-          title: "Produk Baru Tayang!",
-          message: `"${data.product.name}" sudah tampil di halaman utama nyutnyut,YUKK.`,
-          type: "seller",
-          link: `/product/${data.product.id}`,
-        });
-        showToast("Produk berhasil ditambahkan ke etalase!", "success");
-        return data.product;
+        if (res.ok) {
+          const data = await res.json();
+          if (data.product) created = data.product;
+        }
       } catch {
-        showToast("Gagal menambahkan produk", "error");
-        return null;
+        // Static GitHub Pages fallback
       }
+
+      setProducts((prev) => [created, ...prev]);
+      try {
+        const saved = localStorage.getItem(STORAGE_KEYS.CUSTOM_PRODUCTS);
+        const list = saved ? (JSON.parse(saved) as Product[]) : [];
+        localStorage.setItem(
+          STORAGE_KEYS.CUSTOM_PRODUCTS,
+          JSON.stringify([created, ...list])
+        );
+      } catch {}
+
+      pushNotification({
+        title: "Produk Baru Tayang!",
+        message: `"${created.name}" sudah tampil di halaman utama nyutnyut,YUKK.`,
+        type: "seller",
+        link: `/product/custom?customId=${encodeURIComponent(created.id)}`,
+      });
+      showToast("Produk berhasil ditambahkan ke etalase!", "success");
+      return created;
     },
     [pushNotification, showToast]
   );
@@ -458,17 +641,27 @@ export function MarketplaceProvider({
   const deleteSellerProduct = useCallback(
     async (productId: string): Promise<boolean> => {
       try {
-        const res = await fetch(`/api/products/${productId}`, {
-          method: "DELETE",
-        });
-        if (!res.ok) throw new Error("Gagal menghapus");
-        setProducts((prev) => prev.filter((p) => p.id !== productId));
-        showToast("Produk dihapus dari etalase", "info");
-        return true;
+        await fetch(`/api/products/${productId}`, { method: "DELETE" });
       } catch {
-        showToast("Gagal menghapus produk", "error");
-        return false;
+        // Static GitHub Pages fallback
       }
+
+      setProducts((prev) => prev.filter((p) => p.id !== productId));
+      try {
+        const saved = localStorage.getItem(STORAGE_KEYS.CUSTOM_PRODUCTS);
+        if (saved) {
+          const list = (JSON.parse(saved) as Product[]).filter(
+            (p) => p.id !== productId
+          );
+          localStorage.setItem(
+            STORAGE_KEYS.CUSTOM_PRODUCTS,
+            JSON.stringify(list)
+          );
+        }
+      } catch {}
+
+      showToast("Produk dihapus dari etalase", "info");
+      return true;
     },
     [showToast]
   );
@@ -478,6 +671,7 @@ export function MarketplaceProvider({
       productId: string,
       review: { rating: number; comment: string; variantName: string }
     ): Promise<boolean> => {
+      let updatedFromServer: Product | null = null;
       try {
         const res = await fetch(`/api/products/${productId}`, {
           method: "PATCH",
@@ -490,17 +684,41 @@ export function MarketplaceProvider({
             },
           }),
         });
-        if (!res.ok) throw new Error("Gagal mengirim ulasan");
-        const data = await res.json();
-        setProducts((prev) =>
-          prev.map((p) => (p.id === productId ? data.product : p))
-        );
-        showToast("Terima kasih! Ulasan kamu telah dipublikasikan", "success");
-        return true;
+        if (res.ok) {
+          const data = await res.json();
+          updatedFromServer = data.product;
+        }
       } catch {
-        showToast("Gagal menyimpan ulasan", "error");
-        return false;
+        // Static GitHub Pages fallback
       }
+
+      setProducts((prev) =>
+        prev.map((p) => {
+          if (p.id !== productId) return p;
+          if (updatedFromServer) return updatedFromServer;
+          const newRev: ProductReview = {
+            id: `rev-${Date.now()}`,
+            userName: user.isLoggedIn ? user.name : "Pembeli Terverifikasi",
+            rating: review.rating,
+            date: new Date().toISOString().slice(0, 10),
+            variantName: review.variantName,
+            comment: review.comment,
+            helpfulCount: 0,
+          };
+          const nextReviews = [newRev, ...p.reviews];
+          const avg =
+            nextReviews.reduce((s, r) => s + r.rating, 0) / nextReviews.length;
+          return {
+            ...p,
+            reviews: nextReviews,
+            reviewCount: p.reviewCount + 1,
+            rating: Number(avg.toFixed(1)),
+          };
+        })
+      );
+
+      showToast("Terima kasih! Ulasan kamu telah dipublikasikan", "success");
+      return true;
     },
     [showToast, user]
   );
@@ -613,12 +831,11 @@ export function MarketplaceProvider({
   return (
     <MarketplaceContext.Provider value={value}>
       {children}
-      {/* Global Toast Notification Stack */}
       <div className="fixed bottom-20 md:bottom-6 right-4 z-[90] flex flex-col gap-2 pointer-events-none">
         {toasts.map((toast) => (
           <div
             key={toast.id}
-            className={`pointer-events-auto flex items-center gap-2.5 px-4 py-3 rounded-xl shadow-lg text-sm font-medium text-white transition-all animate-[fadeIn_0.2s_ease-out] ${
+            className={`pointer-events-auto flex items-center gap-2.5 px-4 py-3 rounded-xl shadow-lg text-sm font-medium text-white transition-all ${
               toast.type === "error"
                 ? "bg-red-600"
                 : toast.type === "info"

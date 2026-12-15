@@ -36,9 +36,14 @@ export default function ProductCard({
     Math.max(15, Math.round(((totalFlash - leftFlash) / totalFlash) * 100))
   );
 
+  const isSeedProduct = /^prod-\d{1,3}$/.test(product.id);
+  const productHref = isSeedProduct
+    ? `/product/${product.id}`
+    : `/product/custom?customId=${encodeURIComponent(product.id)}`;
+
   return (
     <Link
-      href={`/product/${product.id}`}
+      href={productHref}
       className="group bg-white rounded-2xl border border-gray-200/80 overflow-hidden shadow-[0_1px_4px_rgba(0,0,0,0.04)] hover:shadow-[0_8px_24px_rgba(3,172,14,0.12)] hover:border-[#03AC0E]/40 transition-all duration-200 flex flex-col"
     >
       {/* Product Image */}
